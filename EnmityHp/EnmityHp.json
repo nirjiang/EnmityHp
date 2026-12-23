@@ -1,9 +1,10 @@
 ﻿{
     "Author": "NightmareXIV",
-    "Name": "EnemyListHP (former EnmityHp)",
+    "Name": "顯示怪物血量%數",
     "InternalName": "EnmityHp",
     "Description": "Displays enemies hp in enemy list. Just does that, nothing else. ",
     "Punchline": "Displays enemies hp in enemy list.",
+    "Tags": ["enemy list", "enmity", "hp"],
     "ApplicableVersion": "any",
     "RepoUrl": "https://github.com/NightmareXIV/EnmityHp",
     "LoadPriority": 0,

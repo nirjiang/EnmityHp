@@ -1,16 +1,13 @@
 # EnemyListHP
-Adds little display to enemy list that shows enemy hp. Like this:
 
-![](https://i.imgur.com/OHmeHhn.png)
+Displays enemies' remaining HP percentage next to their names in the FFXIV enemy list.
 
-Note: this will not always match target bar %. Target bar % always uses rounding down, while enemy list uses normal rounding.
-|Real %|Target bar display %|Enemy list display %|
-|---|---|---|
-|99.8%|99%|100%|
-|99.2%|99%|99%|
+![EnemyListHP Preview](images/preview.jpg)
 
-Minimal configuration and no extra precision because I want to keep this as simple as it's ever possible and this plugin has an extremely niche usage anyway. 
-Feel free to create a fork and customize it in any way if you wish.
+Forked from [NightmareXIV/EnmityHp](https://github.com/NightmareXIV/EnmityHp). Uses native UI text nodes and adds:
+- Decimal places (0–3)
+- Font, font size (6–21 pt), and name gap (0–20 px)
+- Custom text color
+- Automatic cast bar avoidance
 
-## Install
-Type `/xlplugins`, find `EnemyListHP` in plugin list and install it.
+> Default 0 decimal places uses standard rounding, so it may differ from the target bar (which rounds down) by 1% (e.g., 99.8% shows as 100%).

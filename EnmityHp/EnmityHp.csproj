@@ -69,5 +69,6 @@
 	  <None Update="EnmityHp.json">
 	    <CopyToOutputDirectory>Always</CopyToOutputDirectory>
 	  </None>
+	  <None Update="images/icon.png" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 </Project>

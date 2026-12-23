@@ -1,186 +1,243 @@
-﻿global using static EnmityHp.EnmityHp;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using Dalamud.Game.ClientState.Conditions;
-using Dalamud.Interface.GameFonts;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Interface.ImGuiNotification;
-using Dalamud.Interface.Utility;
 using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
 using ECommons;
 using ECommons.DalamudServices;
-using ECommons.Funding;
-using ECommons.Singletons;
-using FFXIVClientStructs.FFXIV.Component.GUI;
-using Dalamud.Bindings.ImGui;
-using System;
-using System.Numerics;
 using ECommons.DalamudServices.Legacy;
-using ECommons.ImGuiMethods;
+using ECommons.Funding;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Arrays;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using Lumina.Text;
+using System;
+using System.Globalization;
+using System.Linq;
 
 namespace EnmityHp
 {
     unsafe class EnmityHp : IDalamudPlugin
     {
-        public string Name => "EnemyListHP";
-        internal Config Config;
-        internal static EnmityHp P;
-        bool CfgOpen = false;
+        private const string EnemyList = "_EnemyList";
+        private const int MinHpFontSize = 6;
+        private const int MaxHpFontSize = 21;
+        private const int NativeNameFontSize = 12;
+        private static readonly string[] HpPrecisionExamples = ["85%", "85.4%", "85.43%", "85.432%"];
+        private static readonly string[] HpFonts =
+            ["Match enemy name", "Axis", "Miedinger Medium", "Miedinger", "Trump Gothic", "Jupiter", "Jupiter Large"];
+        private static readonly string[] HpFontSizes =
+            ["Match enemy name", .. Enumerable.Range(MinHpFontSize, MaxHpFontSize - MinHpFontSize + 1).Select(size => $"{size} pt")];
+        private readonly Config config;
+        private readonly SeStringBuilder text = new();
+        private readonly HpTextNode[] hpNodes = new HpTextNode[AddonEnemyList.MaxEnemyCount];
+        private bool configOpen;
+        private int modifiedRows;
+        private int ellipsisRows;
 
-        public void Dispose()
-        {
-            Svc.PluginInterface.UiBuilder.Draw -= Draw;
-            P = null;
-        }
+        public string Name => "EnemyListHP";
 
         public EnmityHp(IDalamudPluginInterface pluginInterface)
         {
-            P = this;
             ECommonsMain.Init(pluginInterface, this);
-            Config = Svc.PluginInterface.GetPluginConfig() as Config ?? new Config();
-            SingletonServiceManager.Initialize(typeof(Service));
-            Svc.PluginInterface.UiBuilder.Draw += Draw;
-            Svc.PluginInterface.UiBuilder.OpenConfigUi += delegate { CfgOpen = true; };
+            config = Svc.PluginInterface.GetPluginConfig() as Config ?? new Config();
+            config.DecimalPlaces = Math.Clamp(config.DecimalPlaces, 0, HpPrecisionExamples.Length - 1);
+            config.HpFont = Math.Clamp(config.HpFont, 0, HpFonts.Length - 1);
+            config.NameGap = Math.Clamp(config.NameGap, 0, Config.MaxNameGap);
+            // Previous configs stored 50–175 as a percentage of the 12 pt name.
+            if (config.HpFontSize is >= 50 and <= 175)
+                config.HpFontSize = config.HpFontSize == 100 ? 0 : (NativeNameFontSize * config.HpFontSize + 50) / 100;
+            if (config.HpFontSize != 0)
+                config.HpFontSize = Math.Clamp(config.HpFontSize, MinHpFontSize, MaxHpFontSize);
+            Svc.PluginInterface.UiBuilder.Draw += DrawConfig;
+            Svc.PluginInterface.UiBuilder.OpenConfigUi += OpenConfig;
+            Svc.PluginInterface.UiBuilder.OpenMainUi += OpenConfig;
+            Svc.Framework.Update += OnFrameworkUpdate;
+            Svc.AddonLifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, EnemyList, OnEnemyListBeforeRefresh);
+            Svc.AddonLifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, EnemyList, OnEnemyListRefresh);
+            Svc.AddonLifecycle.RegisterListener(AddonEvent.PreFinalize, EnemyList, OnEnemyListFinalize);
             PatreonBanner.IsOfficialPlugin = () => true;
         }
-        private void Draw()
+
+        public void Dispose()
         {
-            if (CfgOpen)
-            {
-                if(ImGui.Begin("EnemyListHP configuration", ref CfgOpen, ImGuiWindowFlags.AlwaysAutoResize))
-                {
-                    ImGui.Checkbox("Left align (right otherwise)", ref Config.IsLeftAligned);
-                    ImGui.SetNextItemWidth(100f);
-                    ImGui.DragInt("X offset", ref Config.OffsetX, 0.5f);
-                    ImGui.SetNextItemWidth(100f);
-                    ImGui.DragInt("Y offset", ref Config.OffsetY, 0.5f);
-                    ImGui.SetNextItemWidth(100f);
-                    ImGui.DragFloat("Scale", ref Config.Size, 0.001f);
-
-                    Util.NullColorEdit(ref Config.Color, "Customize text color", ImGuiCol.Text);
-                    Util.NullColorEdit(ref Config.BGColor, "Customize background color", ImGuiCol.WindowBg);
-
-                    if(ImGui.Checkbox($"Use custom font", ref Config.UseCustomFont))
-                    {
-                        if (Config.UseCustomFont) Service.FontManager.RebuildHandle();
-                    }    
-                    if (Config.UseCustomFont)
-                    {
-                        ImGui.Indent();
-                        ImGuiEx.Text($"Current font: {Service.FontManager.FontConfiguration.Font?.ToString() ?? "None"}");
-                        if(ImGui.Button("Select font"))
-                        {
-                            Service.FontManager.DisplayFontSelector();
-                        }
-                        ImGui.Unindent();
-                    }
-
-                    ImGui.SetNextItemWidth(100f);
-                    ImGuiEx.SliderFloat("Overlay border", ref Config.FrameBorder, 0f, 5f);
-                    if(Config.FrameBorder > 0f)
-                    {
-                        ImGui.SameLine();
-                        ImGui.ColorEdit4("##colfb", ref Config.FrameBorderColor, ImGuiColorEditFlags.NoInputs);
-                    }
-                    ImGui.SetNextItemWidth(100f);
-                    ImGuiEx.SliderFloat("Horizontal padding##x", ref Config.PaddingX, 0f, 10f);
-                    ImGui.SetNextItemWidth(100f);
-                    ImGuiEx.SliderFloat("Vertical padding##x", ref Config.PaddingY, 0f, 10f);
-
-                    ImGui.NewLine();
-
-                    Util.ImGuiLineCentered("donate", PatreonBanner.DrawRaw);
-                }
-                ImGui.End();
-                if (!CfgOpen)
-                {
-                    Svc.PluginInterface.SavePluginConfig(Config);
-                    Svc.PluginInterface.UiBuilder.AddNotification("EnemyListHP", "Configuration saved", NotificationType.Success);
-                }
-            }
-            if (Svc.Condition[ConditionFlag.InCombat] && !Svc.ClientState.IsPvP)
+            Svc.PluginInterface.UiBuilder.Draw -= DrawConfig;
+            Svc.PluginInterface.UiBuilder.OpenConfigUi -= OpenConfig;
+            Svc.PluginInterface.UiBuilder.OpenMainUi -= OpenConfig;
+            Svc.Framework.Update -= OnFrameworkUpdate;
+            Svc.AddonLifecycle.UnregisterListener(OnEnemyListBeforeRefresh, OnEnemyListRefresh);
+            _ = Svc.Framework.RunOnFrameworkThread(() =>
             {
                 try
                 {
-                    var enlist = Svc.GameGui.GetAddonByName("_EnemyList", 1);
-                    if (enlist != IntPtr.Zero)
-                    {
-                        var enlistAtk = (AtkUnitBase*)enlist.Address;
-                        if (enlistAtk->UldManager.NodeListCount < 12) return;
-                        var baseX = enlistAtk->X;
-                        var baseY = enlistAtk->Y;
-                        if (enlistAtk->IsVisible)
-                        {
-                            for (int i = 4; i <= 11; i++)
-                            {
-                                var enemyTile = (AtkComponentNode*)enlistAtk->UldManager.NodeList[i];
-                                if (enemyTile->AtkResNode.IsVisible())
-                                {
-                                    if (enemyTile->Component->UldManager.NodeListCount < 11) continue;
-                                    var enemyBar = (AtkImageNode*)enemyTile->Component->UldManager.NodeList[10];
-                                    DrawEnemyHp(enemyTile->AtkResNode.X * enlistAtk->Scale + baseX - 2f,
-                                        enemyTile->AtkResNode.Y * enlistAtk->Scale + enemyTile->AtkResNode.Height * enlistAtk->Scale / 2f + baseY,
-                                        (enemyBar->AtkResNode.ScaleX * 100f).ToString("0") + "%");
-                                }
-
-                            }
-                        }
-                    }
+                    if (modifiedRows != 0)
+                        UpdateEnemyNames((AddonEnemyList*)Svc.GameGui.GetAddonByName(EnemyList, 1).Address, false);
+                    ReleaseHpNodes();
                 }
-                catch (Exception e)
+                finally
                 {
-                    Svc.Log.Error(e.Message + "\n" + e.StackTrace);
+                    Svc.AddonLifecycle.UnregisterListener(OnEnemyListFinalize);
                 }
+            });
+        }
+
+        private void OpenConfig() => configOpen = true;
+
+        private void DrawConfig()
+        {
+            if (!configOpen) return;
+
+            if (ImGui.Begin("EnemyListHP configuration", ref configOpen, ImGuiWindowFlags.AlwaysAutoResize))
+            {
+                ImGui.SetNextItemWidth(165f);
+                ImGui.Combo("HP decimal places", ref config.DecimalPlaces, HpPrecisionExamples, HpPrecisionExamples.Length);
+                ImGui.SetNextItemWidth(165f);
+                ImGui.Combo("HP font", ref config.HpFont, HpFonts, HpFonts.Length);
+                ImGui.SetNextItemWidth(165f);
+                var fontSizeIndex = config.HpFontSize == 0 ? 0 : config.HpFontSize - MinHpFontSize + 1;
+                if (ImGui.Combo("HP font size", ref fontSizeIndex, HpFontSizes, HpFontSizes.Length))
+                    config.HpFontSize = fontSizeIndex == 0 ? 0 : MinHpFontSize + fontSizeIndex - 1;
+                ImGui.SetNextItemWidth(165f);
+                ImGui.SliderInt("Name gap", ref config.NameGap, 0, Config.MaxNameGap, "%d px", ImGuiSliderFlags.AlwaysClamp);
+                Util.NullColorEdit(ref config.Color, "Customize HP text color", ImGuiCol.Text);
+                ImGui.NewLine();
+                Util.ImGuiLineCentered("donate", PatreonBanner.DrawRaw);
+            }
+            ImGui.End();
+
+            if (!configOpen)
+            {
+                Svc.PluginInterface.SavePluginConfig(config);
+                Svc.PluginInterface.UiBuilder.AddNotification("EnemyListHP", "Configuration saved", NotificationType.Success);
             }
         }
 
-        void DrawEnemyHp(float x, float y, string str)
+        private void OnFrameworkUpdate(IFramework framework)
         {
-            if (Config.BGColor != null)
+            var showHp = Svc.Condition[ConditionFlag.InCombat] && !Svc.ClientState.IsPvP;
+            if (showHp || modifiedRows != 0)
+                UpdateEnemyNames((AddonEnemyList*)Svc.GameGui.GetAddonByName(EnemyList, 1).Address, showHp);
+        }
+
+        private void OnEnemyListRefresh(AddonEvent type, AddonArgs args)
+        {
+            // The game rewrites the names when it processes the enemy-list arrays.
+            UpdateEnemyNames((AddonEnemyList*)args.Addon.Address,
+                Svc.Condition[ConditionFlag.InCombat] && !Svc.ClientState.IsPvP);
+        }
+
+        private void OnEnemyListBeforeRefresh(AddonEvent type, AddonArgs args)
+        {
+            // The game can reposition the cast bar during its update.
+            foreach (var node in hpNodes)
+                node?.SetCastOffset(0f);
+        }
+
+        private void OnEnemyListFinalize(AddonEvent type, AddonArgs args)
+        {
+            ReleaseHpNodes();
+            modifiedRows = 0;
+            ellipsisRows = 0;
+        }
+
+        private void ReleaseHpNodes()
+        {
+            foreach (var node in hpNodes)
+                node?.Dispose();
+            Array.Clear(hpNodes);
+        }
+
+        private void UpdateEnemyNames(AddonEnemyList* addon, bool showHp)
+        {
+            if (addon == null || addon->UldManager.NodeListCount < 12) return;
+
+            showHp &= addon->IsVisible;
+            if (!showHp && modifiedRows == 0) return;
+
+            var names = EnemyListStringArray.Instance();
+            var enemies = showHp ? EnemyListNumberArray.Instance() : null;
+            var count = enemies == null ? 0 : Math.Min(enemies->EnemyCount, addon->EnemyCount);
+            var font = config.HpFont;
+            var fontSize = config.HpFontSize;
+            var gap = config.NameGap;
+            Span<char> format = stackalloc char[] { 'F', (char)('0' + config.DecimalPlaces) };
+            Span<char> percent = stackalloc char[12];
+            percent[0] = ' ';
+
+            // Each row stores its button, container, and name node in that order.
+            var rows = &addon->EnemyOneComponent;
+            for (int i = 0; i < AddonEnemyList.MaxEnemyCount; i++)
             {
-                ImGui.PushStyleColor(ImGuiCol.WindowBg, Config.BGColor.Value);
-            }
-            var useFont = Config.UseCustomFont && Service.FontManager.FontReady;
-            if (useFont)
-            {
-                Service.FontManager.PushFont();
-            }
-            try
-            {
-                ImGuiHelpers.ForceNextWindowMainViewport();
-                var textSize = ImGui.CalcTextSize(str) * Config.Size;
-                ImGuiHelpers.SetNextWindowPosRelativeMainViewport(new Vector2(x - (Config.IsLeftAligned ? 0 : textSize.X) + Config.OffsetX, y - textSize.Y / 2f + Config.OffsetY));
-                ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(Config.PaddingX, Config.PaddingY));
-                ImGui.PushStyleVar(ImGuiStyleVar.WindowMinSize, new Vector2(0f, 0f));
-                ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, Config.FrameBorder);
-                ImGui.PushStyleColor(ImGuiCol.Border, Config.FrameBorderColor);
-                ImGui.Begin("##enmityhp" + y, ImGuiWindowFlags.NoInputs | ImGuiWindowFlags.NoScrollbar
-                    | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoMouseInputs | ImGuiWindowFlags.NoNavFocus
-                    | ImGuiWindowFlags.AlwaysUseWindowPadding | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoSavedSettings
-                    | ImGuiWindowFlags.NoFocusOnAppearing);
-                ImGui.SetWindowFontScale(Config.Size);
-                if (Config.Color != null)
+                var row = rows[i];
+                if (row == null) continue;
+                var name = (AtkTextNode*)row[2];
+                if (name == null || name->AtkResNode.Type != NodeType.Text) continue;
+
+                var original = names == null ? default : names->Members[i].EnemyName;
+                var originalText = original.AsSpan();
+                var rowBit = 1 << i;
+                double hp = -1;
+                var isCasting = false;
+                if (i < count && !originalText.IsEmpty)
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Text, Config.Color.Value);
+                    ref var enemy = ref enemies->Enemies[i];
+                    hp = enemy.RemainingHPPercent;
+                    isCasting = enemy.CastPercent >= 0;
+                    if (Svc.Objects.SearchByEntityId((uint)enemy.EntityId) is IBattleChara { MaxHp: > 0 } battleChara)
+                        hp = 100.0 * battleChara.CurrentHp / battleChara.MaxHp;
                 }
-                ImGui.TextUnformatted(str);
-                if (Config.Color != null)
+                if (hp < 0)
                 {
-                    ImGui.PopStyleColor();
+                    hpNodes[i]?.Hide();
+                    if ((modifiedRows & rowBit) == 0) continue;
+
+                    if ((ellipsisRows & rowBit) != 0)
+                        name->TextFlags |= TextFlags.Ellipsis;
+                    if (originalText.IsEmpty)
+                        name->SetText(string.Empty);
+                    else
+                        name->SetText(original);
+                    modifiedRows &= ~rowBit;
+                    ellipsisRows &= ~rowBit;
+                    continue;
                 }
-                ImGui.End();
-                if (Config.BGColor != null)
+
+                if (!hp.TryFormat(percent[1..^1], out var length, format, CultureInfo.InvariantCulture))
+                    continue;
+                percent[length + 1] = '%';
+
+                // Allow the name and suffix to extend beyond the native text width.
+                if ((name->TextFlags & TextFlags.Ellipsis) != 0)
+                    ellipsisRows |= rowBit;
+                name->TextFlags &= ~TextFlags.Ellipsis;
+                var color = config.Color;
+                hpNodes[i] ??= HpTextNode.Create(row[0], name);
+
+                if (hpNodes[i] is { } hpNode)
                 {
-                    ImGui.PopStyleColor();
+                    if (!name->NodeText.AsSpan().SequenceEqual(originalText))
+                        name->SetText(original);
+                    var hpFont = font == 0 ? name->FontType : (FontType)(font - 1);
+                    var size = fontSize == 0 ? name->FontSize : (byte)fontSize;
+                    hpNode.Show(name, text.Clear().Append(percent[1..(length + 2)]).GetViewAsSpan(), hpFont, size, color, gap, isCasting);
                 }
-                ImGui.PopStyleColor();
+                else
+                {
+                    text.Clear().Append(originalText);
+                    if (color.HasValue)
+                        text.PushColorRgba(color.Value);
+                    text.Append(percent[..(length + 2)]);
+                    if (color.HasValue)
+                        text.PopColor();
+                    var updated = text.GetViewAsSpan();
+                    if (!name->NodeText.AsSpan().SequenceEqual(updated))
+                        name->SetText(updated);
+                }
+                modifiedRows |= rowBit;
             }
-            catch(Exception e)
-            {
-                e.Log();
-            }
-            if (useFont)
-            {
-                Service.FontManager.PopFont();
-            }
-            ImGui.PopStyleVar(3);
         }
     }
 }
